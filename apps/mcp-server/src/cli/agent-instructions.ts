@@ -49,7 +49,8 @@ bdmcp snapshot @recommended --mode png
 bdmcp tool run list_sessions --args-file browser-debug-args.json
 \`\`\`
 
-Prefer compact output unless raw JSON is required. Use \`--json\` for machine-readable output and \`--max-bytes\` to bound large responses.
+Prefer compact output unless raw JSON is required. Use \`--json\` for machine-readable output.
+Use \`--max-bytes\` when the tool supports a byte limit. An unsupported limit produces a warning on stderr.
 `;
 
 export const BROWSER_DEBUG_CLI_SKILL = `---
@@ -104,7 +105,8 @@ bdmcp tool schema list_sessions
 bdmcp tool run list_sessions --args-file browser-debug-args.json --json
 \`\`\`
 
-Prefer compact output first. Use \`--json\` only when structured output is needed. Use \`--max-bytes\` for large responses.
+Prefer compact output first. Use \`--json\` only when structured output is needed.
+Use \`--max-bytes\` when the tool supports a byte limit. An unsupported limit produces a warning on stderr.
 
 If \`bdmcp health\` cannot connect, ask the user to start the bridge:
 

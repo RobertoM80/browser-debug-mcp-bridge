@@ -59,3 +59,7 @@ bdmcp tool run list_sessions --args-file browser-debug-args.json --json
 ```
 
 Prefer `--args-file` for generic calls in Windows and Copilot terminals.
+
+`--max-bytes` uses the tool's byte limit when supported by the running bridge. Otherwise,
+the CLI warns on stderr and leaves stdout unchanged, including in `--json` mode.
+For `get_page_state`, pass `maxItems` in the tool arguments to reduce the result count.

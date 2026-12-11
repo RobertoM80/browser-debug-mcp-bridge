@@ -125,6 +125,11 @@ bdmcp tool run <toolName> --args-file args.json --json
 
 Prefer `--args-file` on Windows and in Copilot terminals because shell quoting for inline JSON is fragile.
 
+`--max-bytes` sets the byte limit advertised by the running bridge's tool schema
+(`maxResponseBytes` or `maxBytes`). If the tool has no byte limit, the CLI warns on
+stderr and leaves its output unchanged. For example, pass `maxItems` in the tool
+arguments to reduce the results from `get_page_state`.
+
 Example `browser-debug-args.json`:
 
 ```json

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { getSkillInstructions } from './agent-instructions';
+import * as auth from './auth';
 import { PACKAGE_VERSION } from '../version';
 import {
   getBaseUrl,
@@ -13,7 +14,7 @@ import {
   parseJsonObject,
   parseToolArguments,
   run,
-  withCommonLimits,
+  withItemLimit,
 } from './main';
 
 describe('bdmcp CLI parsing', () => {
@@ -39,12 +40,11 @@ describe('bdmcp CLI parsing', () => {
     expect(getBaseUrl({ 'base-url': 'http://127.0.0.1:9000/' })).toBe('http://127.0.0.1:9000');
   });
 
-  it('parses JSON object arguments and common limits', () => {
+  it('parses JSON object arguments and item limits', () => {
     expect(parseJsonObject('{"limit":5}', 'args')).toEqual({ limit: 5 });
-    expect(withCommonLimits({ sessionId: 's1' }, { limit: '3', 'max-bytes': '1024' })).toEqual({
+    expect(withItemLimit({ sessionId: 's1' }, { limit: '3' })).toEqual({
       sessionId: 's1',
       limit: 3,
-      maxResponseBytes: 1024,
     });
   });
 
@@ -62,6 +62,65 @@ describe('bdmcp CLI parsing', () => {
       targetUrl: 'https://example.com/products',
       maxBodyBytes: 2_000_000,
     });
+  });
+
+  it.each([
+    {
+      label: 'warns when a generic tool does not support a byte limit',
+      toolName: 'get_page_state',
+      command: ['tool', 'run', 'get_page_state', '--session', 's1'],
+      schemaKey: 'maxItems',
+    },
+    {
+      label: 'warns for the page-state shortcut too',
+      toolName: 'get_page_state',
+      command: ['page-state', 's1'],
+      schemaKey: 'maxItems',
+    },
+    {
+      label: 'passes maxResponseBytes to tools that support it',
+      toolName: 'get_console_events',
+      command: ['tool', 'run', 'get_console_events', '--session', 's1'],
+      schemaKey: 'maxResponseBytes',
+    },
+    {
+      label: 'passes maxBytes to tools that support it',
+      toolName: 'get_dom_document',
+      command: ['tool', 'run', 'get_dom_document', '--session', 's1'],
+      schemaKey: 'maxBytes',
+    },
+  ])('$label without changing JSON output', async ({ toolName, command, schemaKey }) => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+      String(url).endsWith('/cli/tools')
+        ? Response.json({
+            tools: [{ name: toolName, inputSchema: { properties: { [schemaKey]: {} } } }],
+          })
+        : Response.json({ response: { responseBytes: 6275 } }),
+    );
+    const token = vi.spyOn(auth, 'ensureCliToken').mockReturnValue('test-token');
+    const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    try {
+      await run(parseArgs([...command, '--max-bytes', '2000', '--json']));
+
+      expect(stdout).toHaveBeenCalledWith(`${JSON.stringify({ responseBytes: 6275 }, null, 2)}\n`);
+      const request = fetch.mock.lastCall;
+      expect(request?.[0]).toEqual(expect.stringMatching(new RegExp(`/cli/tools/${toolName}$`, 'u')));
+      const args = parseJsonObject(String(request?.[1]?.body), 'request body').arguments;
+      if (schemaKey === 'maxItems') {
+        expect(args).toEqual({ sessionId: 's1' });
+        expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/--max-bytes ignored: get_page_state.*maxItems/u));
+      } else {
+        expect(args).toEqual({ sessionId: 's1', [schemaKey]: 2000 });
+        expect(stderr).not.toHaveBeenCalled();
+      }
+    } finally {
+      fetch.mockRestore();
+      token.mockRestore();
+      stdout.mockRestore();
+      stderr.mockRestore();
+    }
   });
 
   it('recognizes live sessions from list_sessions metadata', () => {
