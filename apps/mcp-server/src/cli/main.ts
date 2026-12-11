@@ -184,7 +184,7 @@ Global options:
   --base-url <url>   Bridge base URL. Defaults to http://127.0.0.1:8065
   --port <port>      Bridge port when --base-url is not set
   --json             Print raw JSON
-  --max-bytes <n>    Bound tool response size when the tool supports it
+  --max-bytes <n>    Set the tool's byte limit; warn if unsupported
 `);
 }
 
@@ -207,7 +207,22 @@ async function callTool(
   baseUrl: string,
   toolName: string,
   input: Record<string, unknown>,
+  maxBytes?: number,
 ): Promise<Record<string, unknown>> {
+  if (maxBytes !== undefined) {
+    const tool = await findTool(baseUrl, toolName);
+    const schema = tool?.inputSchema as { properties?: Record<string, unknown> } | undefined;
+    const properties = schema?.properties ?? {};
+    if (Object.hasOwn(properties, 'maxResponseBytes')) {
+      input = { ...input, maxResponseBytes: maxBytes };
+    } else if (Object.hasOwn(properties, 'maxBytes')) {
+      input = { ...input, maxBytes };
+    } else if (tool) {
+      const hint = Object.hasOwn(properties, 'maxItems') ? ' Use maxItems in the tool arguments to reduce the result.' : '';
+      process.stderr.write(`[bdmcp] --max-bytes ignored: ${toolName} does not expose a byte limit.${hint}\n`);
+    }
+  }
+
   const token = ensureCliToken();
   const payload = await fetchJson(baseUrl, `/cli/tools/${encodeURIComponent(toolName)}`, {
     method: 'POST',
@@ -223,6 +238,11 @@ function asRecordArray(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value)
     ? value.filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
     : [];
+}
+
+async function findTool(baseUrl: string, toolName: string): Promise<Record<string, unknown> | undefined> {
+  const response = await fetchJson(baseUrl, '/cli/tools');
+  return asRecordArray(response.tools).find((entry) => entry.name === toolName);
 }
 
 function isLiveSession(session: Record<string, unknown>): boolean {
@@ -280,14 +300,9 @@ async function resolveSessionAlias(baseUrl: string, value: string): Promise<stri
   throw new Error(`Unknown session alias: ${value}`);
 }
 
-function withCommonLimits(input: Record<string, unknown>, options: Record<string, string | boolean>): Record<string, unknown> {
+function withItemLimit(input: Record<string, unknown>, options: Record<string, string | boolean>): Record<string, unknown> {
   const limit = optionNumber(options, 'limit');
-  const maxResponseBytes = optionNumber(options, 'max-bytes');
-  return {
-    ...input,
-    ...(limit ? { limit } : {}),
-    ...(maxResponseBytes ? { maxResponseBytes } : {}),
-  };
+  return limit ? { ...input, limit } : input;
 }
 
 function printCompactToolResponse(toolName: string, response: Record<string, unknown>): void {
@@ -357,8 +372,7 @@ async function handleToolCommand(baseUrl: string, parsed: ParsedArgs): Promise<v
     if (!toolName) {
       throw new Error('tool schema requires a tool name');
     }
-    const response = await fetchJson(baseUrl, '/cli/tools');
-    const tool = asRecordArray(response.tools).find((entry) => entry.name === toolName);
+    const tool = await findTool(baseUrl, toolName);
     if (!tool) {
       throw new Error(`Unknown tool: ${toolName}`);
     }
@@ -375,10 +389,11 @@ async function handleToolCommand(baseUrl: string, parsed: ParsedArgs): Promise<v
     const response = await callTool(
       baseUrl,
       toolName,
-      withCommonLimits({
+      withItemLimit({
         ...input,
         ...(session ? { sessionId: await resolveSessionAlias(baseUrl, session) } : {}),
       }, parsed.options),
+      optionNumber(parsed.options, 'max-bytes'),
     );
     if (hasFlag(parsed.options, 'json')) {
       printJson(response);
@@ -399,7 +414,7 @@ async function handleFriendlyTool(baseUrl: string, parsed: ParsedArgs): Promise<
 
   if (command === 'sessions') {
     toolName = 'list_sessions';
-    input = withCommonLimits({
+    input = withItemLimit({
       sinceMinutes: optionNumber(parsed.options, 'since-minutes') ?? 240,
       limit: optionNumber(parsed.options, 'limit') ?? 25,
     }, parsed.options);
@@ -415,15 +430,15 @@ async function handleFriendlyTool(baseUrl: string, parsed: ParsedArgs): Promise<
         break;
       case 'events':
         toolName = 'get_recent_events';
-        input = withCommonLimits({ sessionId, responseProfile: 'compact' }, parsed.options);
+        input = withItemLimit({ sessionId, responseProfile: 'compact' }, parsed.options);
         break;
       case 'console':
         toolName = 'get_console_events';
-        input = withCommonLimits({ sessionId, level: optionString(parsed.options, 'level') }, parsed.options);
+        input = withItemLimit({ sessionId, level: optionString(parsed.options, 'level') }, parsed.options);
         break;
       case 'live-console':
         toolName = 'get_live_console_logs';
-        input = withCommonLimits({
+        input = withItemLimit({
           sessionId,
           responseProfile: 'compact',
           levels: optionString(parsed.options, 'level') ? [optionString(parsed.options, 'level')] : undefined,
@@ -432,15 +447,15 @@ async function handleFriendlyTool(baseUrl: string, parsed: ParsedArgs): Promise<
         break;
       case 'network':
         toolName = hasFlag(parsed.options, 'failures') ? 'get_network_failures' : 'get_network_calls';
-        input = withCommonLimits({ sessionId }, parsed.options);
+        input = withItemLimit({ sessionId }, parsed.options);
         break;
       case 'page-state':
         toolName = 'get_page_state';
-        input = withCommonLimits({ sessionId }, parsed.options);
+        input = withItemLimit({ sessionId }, parsed.options);
         break;
       case 'snapshot':
         toolName = 'capture_ui_snapshot';
-        input = withCommonLimits({
+        input = withItemLimit({
           sessionId,
           selector: optionString(parsed.options, 'selector'),
           mode: optionString(parsed.options, 'mode') ?? 'dom',
@@ -472,7 +487,7 @@ async function handleFriendlyTool(baseUrl: string, parsed: ParsedArgs): Promise<
     }
   }
 
-  const response = await callTool(baseUrl, toolName, input);
+  const response = await callTool(baseUrl, toolName, input, optionNumber(parsed.options, 'max-bytes'));
   if (command === 'sessions' && hasFlag(parsed.options, 'live')) {
     response.sessions = asRecordArray(response.sessions).filter(isLiveSession);
   }
@@ -627,5 +642,5 @@ export {
   parseToolArguments,
   resolveSessionAlias,
   run,
-  withCommonLimits,
+  withItemLimit,
 };
